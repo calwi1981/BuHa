@@ -134,3 +134,55 @@ def create_booking(
     db.refresh(booking)
 
     return serialize_booking(booking)
+
+
+class ManualBookingAccountUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    account_id: int = Field(gt=0)
+
+
+@router.patch("/{booking_id}/account")
+def update_booking_account(
+    booking_id: int,
+    data: ManualBookingAccountUpdate,
+    db: DatabaseSession,
+    tenant: TenantAdmin,
+):
+    booking = db.scalar(
+        select(ManualBooking)
+        .where(
+            ManualBooking.id == booking_id,
+            ManualBooking.tenant_id == tenant.tenant_id,
+        )
+        .with_for_update()
+    )
+
+    if booking is None:
+        raise HTTPException(404, "Buchung nicht gefunden.")
+
+    account = db.scalar(
+        select(Account).where(
+            Account.id == data.account_id,
+            Account.tenant_id == tenant.tenant_id,
+        )
+    )
+
+    if account is None:
+        raise HTTPException(
+            422, "Buchungskonto gehört nicht zum Mandanten."
+        )
+
+    if not account.is_active:
+        raise HTTPException(422, "Buchungskonto ist inaktiv.")
+
+    if account.account_type != booking.booking_type:
+        raise HTTPException(
+            422, "Buchungskonto passt nicht zur Buchungsart."
+        )
+
+    booking.account_id = account.id
+    db.commit()
+    db.refresh(booking)
+
+    return serialize_booking(booking)

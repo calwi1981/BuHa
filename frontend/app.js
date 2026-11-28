@@ -357,6 +357,20 @@ async function bookings(){
   ])
  );
 
+ const accountEditor=b=>{
+  const opts=accountsData.filter(a=>
+   a.is_active===true&&a.account_type===b.booking_type
+  ).map(a=>
+   '<option value="'+Number(a.id)+'"'+
+   (Number(a.id)===Number(b.account_id)?' selected':'')+'>'+
+   esc(a.number+" - "+a.name)+'</option>'
+  ).join("");
+  return '<select class="mb-account" data-id="'+Number(b.id)+'">'+
+   opts+'</select> '+
+   '<button type="button" class="mb-account-save" data-id="'+
+   Number(b.id)+'">Ändern</button>';
+ };
+
  const rows=bookingsData.map(b=>{
   const type=b.booking_type==="income"?"Einnahme":"Ausgabe";
   return '<tr>'+
@@ -368,6 +382,7 @@ async function bookings(){
     ("Konto "+b.payment_account_id))+'</td>'+
    '<td>'+esc(accountNames.get(Number(b.account_id))||
     ("Konto "+b.account_id))+'</td>'+
+   (canCreate?'<td>'+accountEditor(b)+'</td>':'')+
    '</tr>';
  });
 
@@ -386,7 +401,7 @@ async function bookings(){
    '<div class="panel"><h2>Neue Buchung</h2>'+
    '<form id="manual-booking-form">'+
    '<div class="grid-form">'+
-   field("booking_type","Buchungsart","select","income",[
+   field("booking_type","Buchungsart","select","expense",[
     ["income","Einnahme"],
     ["expense","Ausgabe"]
    ])+
@@ -409,12 +424,33 @@ async function bookings(){
   '<p class="muted">'+bookingsData.length+' Buchungen</p>'+
   table(
    ["Nummer","Datum","Art","Betrag","Zahlungskonto",
-    "Buchungskonto"],
+    "Buchungskonto"].concat(canCreate?["Ändern"]:[]),
    rows
   )+
   '</div>';
 
  if(!canCreate)return;
+
+ document.querySelectorAll(".mb-account-save").forEach(btn=>{
+  btn.onclick=async()=>{
+   const id=Number(btn.dataset.id);
+   const select=document.querySelector(
+    '.mb-account[data-id="'+id+'"]'
+   );
+   try{
+    btn.disabled=true;
+    await api("/api/manual-bookings/"+id+"/account",{
+     method:"PATCH",
+     body:JSON.stringify({account_id:Number(select.value)})
+    });
+    await bookings();
+    notify("Buchungskonto geändert.");
+   }catch(err){
+    notify(err.message,true);
+    btn.disabled=false;
+   }
+  };
+ });
 
  const form=$("manual-booking-form");
  const typeField=form.elements.namedItem("booking_type");
@@ -1908,6 +1944,100 @@ async function loadInvoiceAttachments(invoiceId){
  }
 }
 
+async function renderInvoiceAccountEditor(i){
+ const box=$("invoice-accounts");
+ if(!box)return;
+ box.innerHTML="";
+ if(state.tenantRole!=="admin"||i.status==="draft")return;
+
+ const isNk=i.utility_period_from!==null&&
+  i.utility_period_from!==undefined;
+ const expected=i.invoice_type==="outgoing"?"income":"expense";
+
+ let accountsData;
+ try{
+  accountsData=await api("/api/accounts");
+ }catch(err){
+  box.innerHTML='<p class="muted">Konten konnten nicht geladen werden.</p>';
+  return;
+ }
+
+ const available=accountsData.filter(a=>
+  a.is_active===true&&a.account_type===expected
+ );
+ const names=new Map(accountsData.map(a=>[
+  Number(a.id),String(a.number)+" - "+String(a.name)
+ ]));
+
+ const optionsFor=current=>
+  '<option value="">– Konto wählen –</option>'+
+  available.map(a=>
+   '<option value="'+Number(a.id)+'"'+
+   (Number(a.id)===Number(current)?' selected':'')+'>'+
+   esc(a.number+" - "+a.name)+'</option>'
+  ).join("");
+
+ const rows=isNk
+  ?['<tr><td>–</td><td>NK-Buchungskonto</td><td>'+
+    esc(names.get(Number(i.utility_account_id))||"–")+'</td><td>'+
+    '<select class="inv-acc" data-kind="utility" data-current="'+
+    Number(i.utility_account_id||0)+'">'+
+    optionsFor(i.utility_account_id)+'</select></td></tr>']
+  :(i.lines||[]).map(l=>
+    '<tr><td>'+esc(l.position)+'</td><td>'+esc(l.description)+'</td><td>'+
+    esc(names.get(Number(l.account_id))||"–")+'</td><td>'+
+    '<select class="inv-acc" data-kind="line" data-line="'+Number(l.id)+
+    '" data-current="'+Number(l.account_id||0)+'">'+
+    optionsFor(l.account_id)+'</select></td></tr>'
+  );
+
+ box.innerHTML=
+  '<h3>Buchungskonten ändern</h3>'+
+  '<p class="muted">Die Änderung gilt rückwirkend für EÜR und '+
+  'Monatsjournal, auch für bereits erfasste Zahlungen.</p>'+
+  table(["Position","Beschreibung","Aktuelles Konto","Neues Konto"],rows)+
+  '<div class="form-actions"><button type="button" '+
+  'id="inv-acc-save">Buchungskonten speichern</button></div>';
+
+ $("inv-acc-save").onclick=async()=>{
+  const payload={lines:[]};
+  document.querySelectorAll(".inv-acc").forEach(sel=>{
+   const value=Number(sel.value);
+   if(!value||value===Number(sel.dataset.current))return;
+   if(sel.dataset.kind==="utility"){
+    payload.utility_account_id=value;
+   }else{
+    payload.lines.push({
+     line_id:Number(sel.dataset.line),
+     account_id:value
+    });
+   }
+  });
+
+  if(payload.lines.length===0&&payload.utility_account_id===undefined){
+   notify("Keine Änderung ausgewählt.",true);
+   return;
+  }
+
+  if(!confirm("Buchungskonto wirklich ändern? Die Änderung gilt "+
+   "rückwirkend für EÜR und Journal."))return;
+
+  const btn=$("inv-acc-save");
+  try{
+   btn.disabled=true;
+   const result=await api("/api/invoices/"+i.id+"/accounts",{
+    method:"PATCH",
+    body:JSON.stringify(payload)
+   });
+   notify("Buchungskonten geändert.");
+   await renderInvoiceAccountEditor(result);
+  }catch(err){
+   notify(err.message,true);
+   btn.disabled=false;
+  }
+ };
+}
+
 async function invoiceDetail(i,partner=null){
  const activeTenant=(state.tenants||[]).find(t=>
   Number(t.id)===Number(state.tenantId)
@@ -2043,12 +2173,15 @@ async function invoiceDetail(i,partner=null){
    '<h3>Zahlungen</h3>'+paymentTable+
    '<h3>Notizen</h3><p>'+esc(i.notes||"Keine Notizen")+'</p>'+
    '<div id="invoice-actions"></div>'+
+   '<div id="invoice-accounts"></div>'+
   '</div>'+infoTable+
   '<div class="panel"><h3>'+(isUtilityTenant?'Mieteranschrift':'Partneranschrift')+'</h3><p>'+address+'</p></div>';
 
  if(i.invoice_type==="outgoing"){
   loadInvoiceAttachments(i.id);
  }
+
+ renderInvoiceAccountEditor(i);
 
  $("close-invoice-detail").onclick=()=>{
   $("invoice-editor").innerHTML="";

@@ -943,6 +943,109 @@ def add_payment(
     return serialize_invoice(db, invoice)
 
 
+from pydantic import BaseModel as _AccBaseModel
+from pydantic import ConfigDict as _AccConfigDict
+from pydantic import Field as _AccField
+from app.api.dependencies import TenantAdmin as _AccTenantAdmin
+
+
+class _InvoiceLineAccount(_AccBaseModel):
+    model_config = _AccConfigDict(extra="forbid")
+
+    line_id: int = _AccField(gt=0)
+    account_id: int = _AccField(gt=0)
+
+
+class _InvoiceAccountUpdate(_AccBaseModel):
+    model_config = _AccConfigDict(extra="forbid")
+
+    lines: list[_InvoiceLineAccount] = _AccField(default_factory=list)
+    utility_account_id: int | None = None
+
+
+@router.patch("/{invoice_id}/accounts")
+def update_invoice_accounts(
+    invoice_id: int,
+    data: _InvoiceAccountUpdate,
+    db: DatabaseSession,
+    tenant: _AccTenantAdmin,
+):
+    invoice = db.execute(
+        select(Invoice)
+        .where(
+            Invoice.id == invoice_id,
+            Invoice.tenant_id == tenant.tenant_id,
+        )
+        .with_for_update()
+    ).scalar_one_or_none()
+
+    if invoice is None:
+        raise HTTPException(404, "Rechnung nicht gefunden.")
+
+    if invoice.status == "draft":
+        raise HTTPException(
+            409,
+            "Entwürfe werden über die normale Bearbeitung geändert.",
+        )
+
+    if not data.lines and data.utility_account_id is None:
+        raise HTTPException(422, "Keine Änderung angegeben.")
+
+    expected = "income" if invoice.invoice_type == "outgoing" else "expense"
+
+    def check_account(account_id):
+        account = db.scalar(
+            select(Account).where(
+                Account.id == account_id,
+                Account.tenant_id == tenant.tenant_id,
+            )
+        )
+        if account is None:
+            raise HTTPException(
+                422, "Buchungskonto gehört nicht zum Mandanten."
+            )
+        if not account.is_active:
+            raise HTTPException(422, "Buchungskonto ist inaktiv.")
+        if account.account_type != expected:
+            raise HTTPException(
+                422, "Buchungskonto passt nicht zur Rechnungsart."
+            )
+        return account
+
+    seen = set()
+    for item in data.lines:
+        if item.line_id in seen:
+            raise HTTPException(422, "Position doppelt angegeben.")
+        seen.add(item.line_id)
+
+        line = db.scalar(
+            select(InvoiceLine).where(
+                InvoiceLine.id == item.line_id,
+                InvoiceLine.invoice_id == invoice.id,
+            )
+        )
+        if line is None:
+            raise HTTPException(
+                422, "Position gehört nicht zur Rechnung."
+            )
+
+        line.account_id = check_account(item.account_id).id
+
+    if data.utility_account_id is not None:
+        if invoice.utility_period_from is None:
+            raise HTTPException(
+                422, "NK-Buchungskonto nur bei Nebenkostenrechnungen."
+            )
+        invoice.utility_account_id = check_account(
+            data.utility_account_id
+        ).id
+
+    db.commit()
+    db.refresh(invoice)
+
+    return serialize_invoice(db, invoice)
+
+
 @router.put("/{invoice_id}")
 def update_invoice_draft(
     invoice_id: int,
