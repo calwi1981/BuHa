@@ -194,6 +194,25 @@ def update_payment_account(
             "Standardkonto zuerst auf ein anderes Konto umstellen.",
         )
 
+    if changes.get("is_active") is False and account.is_active:
+        from app.services.payment_account_balances import (
+            calculate_payment_account_balance,
+        )
+
+        balance = calculate_payment_account_balance(
+            db, tenant.tenant_id, account.id, date(2999, 12, 31)
+        )
+
+        if balance is None or (
+            Decimal(str(balance)).quantize(Decimal("0.01"))
+            != Decimal("0.00")
+        ):
+            raise HTTPException(
+                422,
+                "Zahlungskonto kann nur bei Kontostand 0,00 EUR "
+                "deaktiviert werden.",
+            )
+
     for field in (
         "opening_balance",
         "opening_date",

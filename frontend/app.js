@@ -2324,6 +2324,16 @@ function paymentAccountBalanceCards(accounts){
   return '<p class="muted">Keine Zahlungskonten vorhanden.</p>';
  }
 
+ accounts=accounts.filter(account=>{
+  if(account.is_active!==false)return true;
+  const b=account.balance;
+  return b!==null&&b!==undefined&&Math.abs(Number(b))>=0.005;
+ });
+
+ if(!accounts.length){
+  return '<p class="muted">Keine aktiven Zahlungskonten vorhanden.</p>';
+ }
+
  return '<div class="cards">'+accounts.map(account=>{
   const name=account.name||account.account_name||
    "Zahlungskonto "+(account.id||account.account_id||"");
@@ -2688,6 +2698,10 @@ async function paymentAccounts(){
    (!account.is_default&&account.is_active
     ?'<button type="button" data-default-account="'+Number(account.id)+'">Als Standard</button>'
     :'')+
+   (!account.is_default
+    ?'<button type="button" data-toggle-account="'+Number(account.id)+'">'+
+     (account.is_active?"Deaktivieren":"Aktivieren")+'</button>'
+    :'')+
    '<button type="button" data-edit-account="'+Number(account.id)+'">Bearbeiten</button>'+
    '</td></tr>';
  });
@@ -2784,6 +2798,25 @@ $("new-payment-account").onsubmit=async e=>{
  $("payment-account-list").onclick=async e=>{
   const defaultButton=e.target.closest("[data-default-account]");
   const editButton=e.target.closest("[data-edit-account]");
+
+  const toggleButton=e.target.closest("[data-toggle-account]");
+
+  if(toggleButton){
+   const id=Number(toggleButton.dataset.toggleAccount);
+   const account=accounts.find(a=>Number(a.id)===id);
+   if(!account)return;
+   const activate=!account.is_active;
+   if(!activate&&!confirm("Zahlungskonto wirklich deaktivieren?"))return;
+   try{
+    await api("/api/payment-accounts/"+id,{
+     method:"PATCH",
+     body:JSON.stringify({is_active:activate})
+    });
+    await paymentAccounts();
+    notify(activate?"Zahlungskonto aktiviert.":"Zahlungskonto deaktiviert.");
+   }catch(err){notify(err.message,true);}
+   return;
+  }
 
   if(defaultButton){
    const id=Number(defaultButton.dataset.defaultAccount);
