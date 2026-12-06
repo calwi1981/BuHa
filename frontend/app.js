@@ -216,6 +216,56 @@ async function navigate(page){
  products:()=>master("products"),invoices,bookings,recurringInvoices,journal,eur,administration,paymentAccounts,systemAdministration})[page]();}
  catch(e){$("content").innerHTML='<div class="panel"></div>';notify(e.message,true);}
 }
+function attachTableSearch(container,placeholder,atTop){
+ if(!container)return;
+ const old=container.querySelector(".table-search");
+ if(old)old.remove();
+ const rows=[...container.querySelectorAll("tbody tr")];
+ if(!rows.length)return;
+
+ const germanDates=text=>text.replace(
+  /(\d{4})-(\d{2})-(\d{2})/g,"$3.$2.$1"
+ );
+
+ const index=rows.map(row=>{
+  const cells=[...row.cells].map(cell=>
+   cell.querySelector("select,button")?"":cell.textContent
+  ).join(" ");
+  const text=(cells+" "+(row.dataset.search||"")).toLowerCase();
+  return text+" "+germanDates(text);
+ });
+
+ const box=document.createElement("div");
+ box.className="table-search";
+ box.innerHTML=
+  '<input type="search" autocomplete="off" '+
+  'style="width:100%;max-width:420px;margin:8px 0" '+
+  'placeholder="'+esc(placeholder)+'">'+
+  ' <span class="muted table-search-count"></span>';
+
+ const first=container.querySelector(".table-wrap");
+ if(atTop||!first){
+  container.insertBefore(box,container.firstChild);
+ }else{
+  first.parentNode.insertBefore(box,first);
+ }
+
+ const input=box.querySelector("input");
+ const counter=box.querySelector(".table-search-count");
+
+ input.oninput=()=>{
+  const terms=input.value.toLowerCase().split(/\s+/).filter(Boolean);
+  let visible=0;
+  rows.forEach((row,n)=>{
+   const match=terms.every(t=>index[n].includes(t));
+   row.style.display=match?"":"none";
+   if(match)visible++;
+  });
+  counter.textContent=terms.length
+   ?visible+" von "+rows.length+" Zeilen":"";
+ };
+}
+
 function table(headers,rows){
  return '<div class="table-wrap"><table><thead><tr>'+headers.map(h=>'<th>'+esc(h)+'</th>').join("")+
  '</tr></thead><tbody>'+rows.join("")+'</tbody></table></div>';
@@ -420,7 +470,7 @@ async function bookings(){
    (!canSubmit?' disabled':'')+
    '>Buchung speichern</button></div>'+
    '</form></div>':'')+
-  '<div class="panel"><h2>Gespeicherte Buchungen</h2>'+
+  '<div class="panel" id="booking-list-panel"><h2>Gespeicherte Buchungen</h2>'+
   '<p class="muted">'+bookingsData.length+' Buchungen</p>'+
   table(
    ["Nummer","Datum","Art","Betrag","Zahlungskonto",
@@ -428,6 +478,9 @@ async function bookings(){
    rows
   )+
   '</div>';
+
+ attachTableSearch($("booking-list-panel"),
+  "Suchen: Datum, Bezeichnung, Nummer, Konto …");
 
  if(!canCreate)return;
 
@@ -741,7 +794,12 @@ async function invoices(){
    .map(x=>x.payment_date).filter(Boolean).sort();
   const paidAt=paymentDates.length
    ?paymentDates[paymentDates.length-1]:"–";
-  return '<tr>'+
+  const searchText=[
+   i.invoice_number,i.supplier_reference,i.notes,
+   p?.name,
+   ...(i.lines||[]).map(l=>l.description)
+  ].filter(Boolean).join(" ");
+  return '<tr data-search="'+esc(searchText)+'">'+
    '<td>'+esc(i.invoice_number)+'</td>'+
    '<td>'+esc(i.invoice_date)+'</td>'+
    '<td>'+esc(typeLabel(i.invoice_type))+'</td>'+
@@ -768,13 +826,16 @@ async function invoices(){
   (isUtilityTenant?' NK-Abrechnungen':' Rechnungen')+
   '</span></div>'+
   '<div id="invoice-editor"></div>'+
-  '<div class="panel">'+
+  '<div class="panel" id="invoice-list-panel">'+
   table(isUtilityTenant
    ?["NK-Nummer","Datum","Art","Mieter","Status",
      "Mieteranteil","Bezahlt","Offen","Letzte Zahlung","Aktion"]
    :["Nummer","Datum","Art","Kunde / Lieferant","Status",
      "Brutto","Bezahlt","Offen","Letzte Zahlung","Aktion"],body)+
   '</div>';
+
+ attachTableSearch($("invoice-list-panel"),
+  "Suchen: Datum, Bezeichnung, Nummer, Name …");
 
  $("new-invoice").onclick=()=>{
   newInvoice(partners);
@@ -2448,6 +2509,83 @@ async function eur(){
  await loadEur();
 }
 
+function attachEurSearch(){
+ const root=$("e-details");
+ if(!root)return;
+ const old=root.querySelector(".table-search");
+ if(old)old.remove();
+
+ const germanDates=text=>text.replace(
+  /(\d{4})-(\d{2})-(\d{2})/g,"$3.$2.$1"
+ );
+
+ const groups=[];
+ root.querySelectorAll("h3").forEach(h=>{
+  const wrap=h.nextElementSibling;
+  const sum=wrap?wrap.nextElementSibling:null;
+  if(!wrap||!sum||!sum.classList.contains("eur-group-sum"))return;
+  const title=h.textContent.toLowerCase();
+  const rows=[...wrap.querySelectorAll("tbody tr")];
+  const index=rows.map(r=>{
+   const text=([...r.cells].map(c=>c.textContent).join(" ")+" "+
+    (r.dataset.search||"")+" "+title).toLowerCase();
+   return text+" "+germanDates(text);
+  });
+  groups.push({h,wrap,sum,rows,index,sumHtml:sum.innerHTML});
+ });
+ if(!groups.length)return;
+
+ const box=document.createElement("div");
+ box.className="table-search";
+ box.innerHTML='<input type="search" autocomplete="off" '+
+  'style="width:100%;max-width:420px;margin:8px 0" '+
+  'placeholder="Suchen: Datum, Bezeichnung, Rechnungs-/Buchungsnummer, Konto …">'+
+  ' <span class="muted table-search-count"></span>';
+ const anchor=root.querySelector("p.muted");
+ if(anchor){anchor.after(box);}else{root.prepend(box);}
+
+ const input=box.querySelector("input");
+ const counter=box.querySelector(".table-search-count");
+ const round=x=>Math.round(x*100)/100;
+
+ input.oninput=()=>{
+  const terms=input.value.toLowerCase().split(/\s+/).filter(Boolean);
+  let visible=0;
+  let total=0;
+  groups.forEach(g=>{
+   let net=0;
+   let vat=0;
+   let gross=0;
+   let shown=0;
+   g.rows.forEach((row,n)=>{
+    total++;
+    const match=terms.every(t=>g.index[n].includes(t));
+    row.style.display=match?"":"none";
+    if(match){
+     shown++;
+     net+=Number(row.dataset.net||0);
+     vat+=Number(row.dataset.vat||0);
+     gross+=Number(row.dataset.gross||0);
+    }
+   });
+   visible+=shown;
+   const hide=terms.length>0&&shown===0;
+   const disp=hide?"none":"";
+   g.h.style.display=disp;
+   g.wrap.style.display=disp;
+   g.sum.style.display=disp;
+   if(terms.length>0&&shown>0){
+    g.sum.innerHTML="<strong>Summe sichtbarer Zeilen (gefiltert): Netto "+
+     euro(round(net))+" | USt "+euro(round(vat))+
+     " | Brutto "+euro(round(gross))+"</strong>";
+   }else{
+    g.sum.innerHTML=g.sumHtml;
+   }
+  });
+  counter.textContent=terms.length>0?visible+" von "+total+" Zeilen":"";
+ };
+}
+
 async function loadEur(){
  try{
   const year=Number($("e-year").value);
@@ -2529,7 +2667,10 @@ async function loadEur(){
     table(
      ["Datum","Rechnung","Art","Konto","Beschreibung","Netto","USt","Brutto"],
      (g.rows||[]).map(r=>
-      '<tr><td>'+esc(r.payment_date)+'</td>'+
+      '<tr data-net="'+Number(r.net||0)+'" data-vat="'+Number(r.vat||0)+
+      '" data-gross="'+Number(r.gross||0)+'" data-search="'+
+      esc([r.account_name,r.payment_account_name].filter(Boolean).join(" "))+'">'+
+      '<td>'+esc(r.payment_date)+'</td>'+
       '<td>'+esc(r.invoice_number??"")+'</td>'+
       '<td>'+esc(r.invoice_type==="outgoing"?"Einnahme":"Ausgabe")+'</td>'+
       '<td>'+esc(r.account_number??"")+'</td>'+
@@ -2539,13 +2680,14 @@ async function loadEur(){
       '<td>'+euro(r.gross)+'</td></tr>'
      )
     )+
-    '<p><strong>Gruppensumme: Netto '+euro(g.net)+
+    '<p class="eur-group-sum"><strong>Gruppensumme: Netto '+euro(g.net)+
     ' | USt '+euro(g.vat)+
     ' | Brutto '+euro(g.gross)+'</strong></p>'
    ).join("")+
    '</div>';
 
   $("e-result").innerHTML=taxCards+totals+summary+details;
+  attachEurSearch();
 
   const showDetails=$("e-view").value==="details";
   $("e-summary").style.display=showDetails?"none":"";
