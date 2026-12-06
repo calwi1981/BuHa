@@ -423,7 +423,7 @@ async function bookings(){
 
  const rows=bookingsData.map(b=>{
   const type=b.booking_type==="income"?"Einnahme":"Ausgabe";
-  return '<tr>'+
+  return '<tr data-search="'+esc(b.description||"")+'">'+
    '<td>'+esc(b.booking_number)+'</td>'+
    '<td>'+esc(b.booking_date)+'</td>'+
    '<td>'+esc(type)+'</td>'+
@@ -432,6 +432,11 @@ async function bookings(){
     ("Konto "+b.payment_account_id))+'</td>'+
    '<td>'+esc(accountNames.get(Number(b.account_id))||
     ("Konto "+b.account_id))+'</td>'+
+   '<td>'+(canCreate
+    ?'<input class="mb-desc" data-id="'+Number(b.id)+
+     '" maxlength="255" style="width:100%;min-width:180px" value="'+
+     esc(b.description||"")+'">'
+    :esc(b.description||""))+'</td>'+
    (canCreate?'<td>'+accountEditor(b)+'</td>':'')+
    '</tr>';
  });
@@ -461,6 +466,8 @@ async function bookings(){
     defaultPayment?String(defaultPayment.id):"",paymentOptions)+
    '<label>Buchungskonto<select name="account_id" '+
    'id="manual-booking-account"></select></label>'+
+   '<label>Beschreibung (optional)<input name="description" '+
+   'type="text" maxlength="255"></label>'+
    '</div>'+
    (!canSubmit?
     '<p class="muted">Für neue Buchungen werden ein aktives '+
@@ -474,7 +481,7 @@ async function bookings(){
   '<p class="muted">'+bookingsData.length+' Buchungen</p>'+
   table(
    ["Nummer","Datum","Art","Betrag","Zahlungskonto",
-    "Buchungskonto"].concat(canCreate?["Ändern"]:[]),
+    "Buchungskonto","Beschreibung"].concat(canCreate?["Ändern"]:[]),
    rows
   )+
   '</div>';
@@ -492,12 +499,29 @@ async function bookings(){
    );
    try{
     btn.disabled=true;
-    await api("/api/manual-bookings/"+id+"/account",{
+    const booking=bookingsData.find(x=>Number(x.id)===id);
+    const descInput=document.querySelector(
+     '.mb-desc[data-id="'+id+'"]'
+    );
+    const payload={};
+    if(Number(select.value)!==Number(booking.account_id)){
+     payload.account_id=Number(select.value);
+    }
+    const newDesc=descInput.value.trim();
+    if(newDesc!==String(booking.description||"")){
+     payload.description=newDesc;
+    }
+    if(Object.keys(payload).length===0){
+     notify("Keine Änderung vorgenommen.",true);
+     btn.disabled=false;
+     return;
+    }
+    await api("/api/manual-bookings/"+id,{
      method:"PATCH",
-     body:JSON.stringify({account_id:Number(select.value)})
+     body:JSON.stringify(payload)
     });
     await bookings();
-    notify("Buchungskonto geändert.");
+    notify("Buchung geändert.");
    }catch(err){
     notify(err.message,true);
     btn.disabled=false;
@@ -561,6 +585,8 @@ async function bookings(){
    data.payment_account_id=paymentId;
    data.account_id=accountId;
    data.amount=amount;
+   data.description=String(data.description||"").trim();
+   if(!data.description)delete data.description;
 
    button.disabled=true;
 

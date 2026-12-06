@@ -32,6 +32,7 @@ class ManualBookingCreate(BaseModel):
     )
     payment_account_id: int = Field(gt=0)
     account_id: int = Field(gt=0)
+    description: str | None = Field(default=None, max_length=255)
 
 
 def serialize_booking(booking: ManualBooking) -> dict:
@@ -44,6 +45,7 @@ def serialize_booking(booking: ManualBooking) -> dict:
         "amount": booking.amount,
         "payment_account_id": booking.payment_account_id,
         "account_id": booking.account_id,
+        "description": booking.description,
         "created_at": booking.created_at,
     }
 
@@ -116,6 +118,9 @@ def create_booking(
             422, "Buchungskonto passt nicht zur Buchungsart."
         )
 
+    if data.description is not None:
+        data.description = data.description.strip() or None
+
     number = next_manual_booking_number(
         db,
         tenant.tenant_id,
@@ -182,6 +187,77 @@ def update_booking_account(
         )
 
     booking.account_id = account.id
+    db.commit()
+    db.refresh(booking)
+
+    return serialize_booking(booking)
+
+
+class ManualBookingUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    account_id: int | None = Field(default=None, gt=0)
+    description: str | None = Field(default=None, max_length=255)
+
+
+@router.patch("/{booking_id}")
+def update_booking(
+    booking_id: int,
+    data: ManualBookingUpdate,
+    db: DatabaseSession,
+    tenant: TenantAdmin,
+):
+    changes = data.model_dump(exclude_unset=True)
+
+    if not changes:
+        raise HTTPException(422, "Keine Änderung angegeben.")
+
+    booking = db.scalar(
+        select(ManualBooking)
+        .where(
+            ManualBooking.id == booking_id,
+            ManualBooking.tenant_id == tenant.tenant_id,
+        )
+        .with_for_update()
+    )
+
+    if booking is None:
+        raise HTTPException(404, "Buchung nicht gefunden.")
+
+    if "account_id" in changes:
+        if changes["account_id"] is None:
+            raise HTTPException(
+                422, "Buchungskonto darf nicht leer sein."
+            )
+
+        account = db.scalar(
+            select(Account).where(
+                Account.id == changes["account_id"],
+                Account.tenant_id == tenant.tenant_id,
+            )
+        )
+
+        if account is None:
+            raise HTTPException(
+                422, "Buchungskonto gehört nicht zum Mandanten."
+            )
+
+        if not account.is_active:
+            raise HTTPException(422, "Buchungskonto ist inaktiv.")
+
+        if account.account_type != booking.booking_type:
+            raise HTTPException(
+                422, "Buchungskonto passt nicht zur Buchungsart."
+            )
+
+        booking.account_id = account.id
+
+    if "description" in changes:
+        text = changes["description"]
+        booking.description = (
+            (text.strip() or None) if text is not None else None
+        )
+
     db.commit()
     db.refresh(booking)
 

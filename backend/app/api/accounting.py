@@ -199,9 +199,16 @@ def get_payment_rows(db, tenant_id, start, end):
             ),
             "partner_id": None,
             "description": (
-                "Direkte Einnahme"
-                if booking.booking_type == "income"
-                else "Direkte Ausgabe"
+                (
+                    "Direkte Einnahme"
+                    if booking.booking_type == "income"
+                    else "Direkte Ausgabe"
+                )
+                + (
+                    " – " + booking.description
+                    if booking.description
+                    else ""
+                )
             ),
             "account_id": booking.account_id,
             "account_number": account.number,
